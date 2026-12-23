@@ -94,7 +94,7 @@ int main(void)
 
     if (port == NULL)
     {
-        fprintf(stderr, "Error initializing parallel port\n");
+        perror("Error initializing parallel port");
         return 1;
     }
 

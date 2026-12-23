@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/io.h>
 
 #ifndef CFG_FILE
 #define CFG_FILE "pport.cfg"

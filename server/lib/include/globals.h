@@ -1,8 +1,10 @@
 #ifndef GLOBALS_H
 #define GLOBALS_H
 
-#ifndef PPORT
-#define PPORT 0x378
+// Parallel port device (ppdev). Works under kernel lockdown (Secure Boot) and
+// without root: the device is group "lp", so run pportd as a member of lp.
+#ifndef PPDEV
+#define PPDEV "/dev/parport0"
 #endif
 
 #define CFG_VERSION 2

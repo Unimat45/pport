@@ -5,8 +5,26 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/io.h>
 #include <time.h>
+
+#ifdef NDEBUG
+#include <fcntl.h>
+#include <linux/ppdev.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+static int ppdev_fd = -1;
+
+static void close_ppdev(void)
+{
+    if (ppdev_fd >= 0)
+    {
+        ioctl(ppdev_fd, PPRELEASE);
+        close(ppdev_fd);
+        ppdev_fd = -1;
+    }
+}
+#endif
 
 bool date_in_range(uint8_t mon, uint8_t day, uint8_t f_mon, uint8_t f_day,
                    uint8_t l_mon, uint8_t l_day)
@@ -26,8 +44,16 @@ int compareTiming(Timing *a, Timing *b)
 Parallel *init_port(void)
 {
 #ifdef NDEBUG
-    if (ioperm(PPORT, 1, 1))
+    ppdev_fd = open(PPDEV, O_RDWR | O_CLOEXEC);
+    if (ppdev_fd < 0)
     {
+        return NULL;
+    }
+
+    if (ioctl(ppdev_fd, PPCLAIM) < 0)
+    {
+        close(ppdev_fd);
+        ppdev_fd = -1;
         return NULL;
     }
 #endif
@@ -93,6 +119,9 @@ err_free_para:
     }
 
     free(port);
+#ifdef NDEBUG
+    close_ppdev();
+#endif
     return NULL;
 }
 
@@ -117,6 +146,10 @@ void free_parallel(Parallel *port)
     }
 
     free(port);
+
+#ifdef NDEBUG
+    close_ppdev();
+#endif
 }
 
 void set_state(Pin *pin, uint8_t state) { pin->state = state; }
@@ -252,7 +285,10 @@ void apply_value(Parallel *port)
     uint8_t value = 0;
     PARA_LOOP(i) { value |= (1 << i) * port->pins[i]->state; }
 
-    outb(value, PPORT);
+    if (ppdev_fd >= 0)
+    {
+        ioctl(ppdev_fd, PPWDATA, &value);
+    }
 #endif
 }
 
