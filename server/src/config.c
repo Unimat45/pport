@@ -1,12 +1,9 @@
 #include "config.h"
 #include "globals.h"
-#include "parallel.h"
-
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/io.h>
 
 #ifndef CFG_FILE
 #define CFG_FILE "pport.cfg"
@@ -39,9 +36,18 @@ int config_load(Parallel *port)
     size = fread(buf, 1, size, fd);
     fclose(fd);
 
+    uint8_t version = *buf;
+
+    // Version 1 starts directly with the pins, no header
+    if (version > 1)
+    {
+        buf++;
+        port->enabled_pins = *buf++;
+    }
+
     PARA_LOOP(i)
     {
-        Pin *p = port[i];
+        Pin *p = port->pins[i];
 
         p->state = *buf++;
 
@@ -60,7 +66,6 @@ int config_load(Parallel *port)
             t.hour = *buf++;
             t.minute = *buf++;
             t.state = *buf++;
-            t.next = NULL;
 
             add_timing(p, &t);
         }
@@ -69,20 +74,14 @@ int config_load(Parallel *port)
 
     free(start);
 
+    apply_value(port);
+
     return 1;
-}
-
-uint8_t calculate_value(Parallel *port)
-{
-    uint8_t value = 0;
-    PARA_LOOP(i) { value |= (1 << i) * port[i]->state; }
-
-    return value;
 }
 
 void config_dump(Parallel *port)
 {
-    uint8_t data[5120];
+    uint8_t data[MAX_PORT_SIZE];
     size_t size = parallel_as_mem(port, data);
 
     FILE *fd = NULL;
@@ -97,9 +96,5 @@ void config_dump(Parallel *port)
 
     fclose(fd);
 
-    uint8_t value = calculate_value(port);
-
-#ifdef NDEBUG
-    outb(value, PPORT);
-#endif
+    apply_value(port);
 }

@@ -2,48 +2,29 @@
 #include "log.h"
 #endif
 
-#include "config.h"
 #include "globals.h"
-#include "parallel.h"
 #include "timings.h"
 
-#include <errno.h>
+#include <asm-generic/errno-base.h>
+#include <pthread.h>
 #include <stdbool.h>
-#include <stdio.h>
 #include <time.h>
 #include <unistd.h>
 
-int needQuit(pthread_mutex_t *mtx)
+pthread_t th;
+pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+
+int needQuit(void)
 {
-    switch (pthread_mutex_trylock(mtx))
+    switch (pthread_mutex_trylock(&mtx))
     {
     case 0:
-        /* if we got the lock, loop shall stop */
-        pthread_mutex_unlock(mtx);
+        pthread_mutex_unlock(&mtx);
         return 1;
     case EBUSY:
-        /* if locked, loop shall continue */
         return 0;
     }
     return 1;
-}
-
-int8_t compareDates(struct tm *a, struct tm *b)
-{
-    int diff = 0;
-
-    diff = b->tm_year - a->tm_year;
-    if (diff != 0)
-        goto end;
-
-    diff = b->tm_mon - a->tm_mon;
-    if (diff != 0)
-        goto end;
-
-    diff = b->tm_mday - a->tm_mday;
-
-end:
-    return diff;
 }
 
 void *timings_loop(void *ptr)
@@ -51,78 +32,85 @@ void *timings_loop(void *ptr)
     Parallel *port = NULL;
     TimingArgs *args = NULL;
     BroadcastCb(broadcast) = NULL;
-    pthread_mutex_t *mtx = NULL;
 
     args = (TimingArgs *)ptr;
     port = args->port;
-    mtx = args->mtx;
     broadcast = args->broadcast;
 
-    while (!needQuit(mtx))
+    while (!needQuit())
     {
+        time_t now_epoch = time(NULL);
+        struct tm *dt = localtime(&now_epoch);
+
+        if (dt->tm_sec != 0)
+        {
+            sleep(1);
+            continue;
+        }
+
+        int key = dt->tm_hour * 60 + dt->tm_min;
+        uint8_t mon = dt->tm_mon + 1;
+        uint8_t day = dt->tm_mday;
+
         PARA_LOOP(i)
         {
-            time_t now = time(NULL);
-            struct tm *dt = localtime(&now);
+            Pin *p = port->pins[i];
 
-            // Change months range to 1-12
-            dt->tm_mon++;
-
-            Pin *p = port[i];
-            Timing *head = p->timings;
-
-            while (head != NULL)
+            int lo = 0, hi = (int)p->timings_count - 1;
+            int found = -1;
+            while (lo <= hi)
             {
-                struct tm first = {0,
-                                   0,
-                                   0,
-                                   head->range.first_day,
-                                   head->range.first_month,
-                                   dt->tm_year,
-                                   0,
-                                   0,
-                                   0,
-                                   0,
-                                   NULL};
-                struct tm last = {0,
-                                  0,
-                                  0,
-                                  head->range.last_day,
-                                  head->range.last_month,
-                                  dt->tm_year,
-                                  0,
-                                  0,
-                                  0,
-                                  0,
-                                  NULL};
-
-                bool isDay = compareDates(dt, &first) <= 0 &&
-                             compareDates(dt, &last) >= 0;
-
-                bool isHour = dt->tm_hour == head->hour;
-                bool isMinute = dt->tm_min == head->minute;
-
-                if (isDay && isHour && isMinute && dt->tm_sec == 0)
+                int mid = lo + (hi - lo) / 2;
+                int mk = p->timings[mid]->hour * 60 + p->timings[mid]->minute;
+                if (mk < key)
+                    lo = mid + 1;
+                else if (mk > key)
+                    hi = mid - 1;
+                else
                 {
-                    set_state(p, head->state);
-                    config_dump(port);
+                    found = mid;
+                    break;
+                }
+            }
 
-                    char data[5120];
-                    int ret = parallel_as_mem(port, data);
-                    broadcast(data, ret);
+            if (found < 0)
+                continue;
+
+            int start = found;
+            while (start > 0 && p->timings[start - 1]->hour * 60 +
+                                        p->timings[start - 1]->minute ==
+                                    key)
+                start--;
+
+            int end = found;
+            while (end < (int)p->timings_count - 1 &&
+                   p->timings[end + 1]->hour * 60 +
+                           p->timings[end + 1]->minute ==
+                       key)
+                end++;
+
+            for (int j = start; j <= end; j++)
+            {
+                Timing *t = p->timings[j];
+
+                if (!date_in_range(mon, day, t->range.first_month,
+                                   t->range.first_day, t->range.last_month,
+                                   t->range.last_day))
+                    continue;
+
+                set_state(p, t->state);
+
+                char data[MAX_PORT_SIZE];
+                int ret = parallel_as_mem(port, data);
+                broadcast(data, ret);
 
 #ifdef LOG
-                    log_info("TIMER HIT FOR PIN %d %d %s - %d %s %02d:%02d %s",
-                             i + 2, head->range.first_day,
-                             months[head->range.first_month - 1],
-                             head->range.last_day,
-                             months[head->range.last_month - 1], head->hour,
-                             head->minute, head->state ? "ON" : "OFF");
-
+                log_info("TIMER HIT FOR PIN %d %d %s - %d %s %02d:%02d %s",
+                         i + 2, t->range.first_day,
+                         months[t->range.first_month - 1], t->range.last_day,
+                         months[t->range.last_month - 1], t->hour, t->minute,
+                         t->state ? "ON" : "OFF");
 #endif
-                }
-
-                head = head->next;
             }
         }
 
@@ -130,4 +118,18 @@ void *timings_loop(void *ptr)
     }
 
     return NULL;
+}
+
+void start_timings_loop(TimingArgs *args)
+{
+    pthread_mutex_init(&mtx, NULL);
+    pthread_mutex_lock(&mtx);
+
+    (void)pthread_create(&th, NULL, &timings_loop, args);
+}
+
+void stop_timings_loop(void)
+{
+    pthread_mutex_unlock(&mtx);
+    pthread_join(th, NULL);
 }
