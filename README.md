@@ -47,6 +47,8 @@ Download the source code and build it using CMake. There is a custom flag to cha
     make -j$(nproc) -C build
     sudo make install
 
+pportd drives the port through the kernel's ppdev interface (`/dev/parport0`, change it with `-D PPDEV=...`) instead of `ioperm`, so it works with Secure Boot / kernel lockdown and does not need root. The device belongs to the `lp` group: run pportd as a user in that group (`sudo usermod -aG lp <user>`) and make sure the `ppdev` module is loaded (`sudo modprobe ppdev`).
+
 To build the web ui, it is as simple as
 
     npm install

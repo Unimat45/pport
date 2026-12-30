@@ -26,6 +26,9 @@ add_library(${PROJECT_NAME}
 target_compile_features(${PROJECT_NAME} PRIVATE c_std_11)
 target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wpedantic)
 
+set(PPDEV "/dev/parport0" CACHE FILEPATH "Parallel port device (ppdev)")
+target_compile_definitions(${PROJECT_NAME} PRIVATE PPDEV="${PPDEV}")
+
 # 6. Definitions
 if(PORT_ENABLE_LOGGING)
     target_compile_definitions(${PROJECT_NAME} PRIVATE LOG)
