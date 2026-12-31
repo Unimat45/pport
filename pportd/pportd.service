@@ -1,0 +1,25 @@
+# /etc/systemd/system/pportd.service
+#
+# The binary goes to /usr/local/bin/pportd and the built web UI (web-ui/dist)
+# to /usr/local/share/pport/web. The ppdev module must be loaded at boot:
+#     echo ppdev | sudo tee /etc/modules-load.d/ppdev.conf
+
+[Unit]
+Description=pportd - parallel port over WebSocket
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/pportd \
+    --config /var/lib/pport/pport.json \
+    --legacy-config /etc/pport.cfg \
+    --web-root /usr/local/share/pport/web
+# Runs as a throwaway user that is only allowed to use the port (group lp).
+DynamicUser=yes
+SupplementaryGroups=lp
+# Creates /var/lib/pport for the config, owned by that user.
+StateDirectory=pport
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
