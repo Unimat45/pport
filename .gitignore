@@ -1,7 +1,11 @@
 build/
+target/
 .cache/
 .vs/
 .vscode/
 js/
 tsconfig.tsbuildinfo
 pport*.cfg
+pport*.json
+*.legacy.bak
+*.broken

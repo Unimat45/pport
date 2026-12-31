@@ -1,61 +1,127 @@
 # Server API
-This API is largely inspired by the [Minecraft Query Protocol](https://wiki.vg/Query), though much less secure. It uses bytes to represent actions and data is barely sanitized.
 
-The messages need to be formatted this way:
+pportd talks JSON over a WebSocket, on port 5663 by default (`--listen`).
+Every message is a text frame containing one JSON object. Binary frames
+are refused.
 
-    { Action, Pin Number, Payload }
+Pins always use their physical number on the DB-25 connector, **2 to 9**
+(data bits D0 to D7).
 
-The payload varies depending on the action chosen,
+## Types
 
-There are 7 actions available, representable by an enum
+A **timing**: "between `from` and `to` (both included), at `hour:minute`,
+set the pin to `state`".
 
-    enum Action {
-        // Shows the port's state
-        Show = 1,
+```json
+{
+  "from": { "day": 15, "month": 11 },
+  "to": { "day": 17, "month": 1 },
+  "hour": 16,
+  "minute": 30,
+  "state": true
+}
+```
 
-        // Sets a pin state high or low
-        Set,
+- `day` 1-31 (checked against the month; Feb 29 is allowed), `month` 1-12,
+  `hour` 0-23, `minute` 0-59.
+- A range whose start is after its end wraps around New Year: the example
+  above runs every day from November 15 to January 17.
+- Timings fire at the start of their minute, local time. Several timings at
+  the same minute are applied in their order in the list.
 
-        // Toggles a pin's state
-        Toggle,
+A **pin**:
 
-        // Set a label to a pin
-        Label,
+```json
+{
+  "pin": 2,
+  "enabled": true,
+  "state": false,
+  "label": "Lumière Noël",
+  "timings": [ /* timings, sorted by time of day */ ]
+}
+```
 
-        // Add a timing to a pin
-        Timings,
+- `enabled: false` only hides the pin in the web UI. The pin still works.
+- `label` is at most 64 characters (longer labels are cut).
 
-        // Delete all timings associated to a pin
-        DeleteTimings,
+The **port** is the whole state, and is also exactly what the config file
+contains:
 
-        // Delete a specific timing associated to a pin
-        DeleteTiming,
-    };
+```json
+{ "version": 3, "pins": [ /* the 8 pins, 2 to 9 */ ] }
+```
 
-These actions all require a pin number, going from 2 to 9 inclusively,
-except for `Show`. They also require a certain payload, described here:
+## Requests (client to server)
 
-* Show: No payload
-* Set: `0` for low, and `1` high
-* Toggle: No payload
-* Label: A string represented as bytes, terminated by a `0` (Ex: "Hello" => { 'H', 'e', 'l', 'l', 'o', 0 })
-* Timings: 4 bytes representing the start day, start month, end day, end month in a big endian layout, followed by the hour, minutes, and state, each being 1 byte
-* DeleteTimings: No payload
-* DeleteTiming: 2 bytes representing the months in a big endian layout, followed by the hour, minutes, and state, each being 1 byte
+Every request may have an `"id"` (any string or number). It is copied into
+the reply, so a client can match replies to requests.
 
-The range is represented by a 32 bit number, where the 2 first bytes are the start of the range and the last 2 are the end of the range.
-January 15th can be represented by the number `0x0F01`, and December 31st by `0x1F0C`. So, the complete range would like `0x0F011F0C`.
+| Request | Effect |
+| --- | --- |
+| `{"action": "show"}` | Replies with the state. |
+| `{"action": "set", "pin": 2, "state": true}` | Turns the pin on or off. |
+| `{"action": "toggle", "pin": 2}` | Flips the pin. |
+| `{"action": "label", "pin": 2, "label": "Lamp"}` | Renames the pin. |
+| `{"action": "setEnabled", "pin": 2, "enabled": false}` | Shows/hides the pin in the UI. |
+| `{"action": "addTiming", "pin": 2, "timing": {...}}` | Adds one timing. |
+| `{"action": "deleteTiming", "pin": 2, "timing": {...}}` | Removes the first identical timing. |
+| `{"action": "setTimings", "pin": 2, "timings": [...]}` | Replaces all the pin's timings. Nothing changes if one of them is invalid. |
+| `{"action": "clearTimings", "pin": 2}` | Removes all the pin's timings. |
+| `{"action": "nextTrigger", "pin": 2}` | Replies with the next timing that fires today. |
 
-If an error has occured during the processing of an action, a string message is returned describing the error,
-otherwise, a serialized version of the port is send as a binary message under this format:
+Fields that are not listed here are ignored.
 
-    {
-        Pin state,
-        Zero-terminated label,
-        timings (if any),
-        double zero terminator
-    }
+## Replies (server to client)
 
-A real world example could be
+**State.** Sent to the client that asked for `show`. It is also sent to
+**every** connected client after any change, whether it came from a request
+or a timing firing. A change that succeeds has no other reply: the new
+state is the confirmation.
 
-    { 0, 50, 69, 6e, 20, 32, 0, 0, 0, 0, 50, 69, 6e, 20, 33, 0, 0, 0, 0, 50, 69, 6e, 20, 34, 0, 0, 0, 0, 50, 69, 6e, 20, 35, 0, 0, 0, 0, 50, 69, 6e, 20, 36, 0, 0, 0, 0, 50, 69, 6e, 20, 37, 0, 0, 0, 0, 50, 69, 6e, 20, 38, 0, 0, 0, 0, 50, 69, 6e, 20, 39, 0, 0, 0 }
+```json
+{ "type": "state", "id": 1, "port": { "version": 3, "pins": [ ... ] } }
+```
+
+(`id` only appears in the reply to a `show` that had one.)
+
+**Next trigger.** Sent only to the client that asked. `next` is `null` if
+nothing fires for the rest of today.
+
+```json
+{ "type": "nextTrigger", "id": 7, "pin": 2, "next": { "hour": 16, "minute": 30, "state": true } }
+```
+
+**Error.** Sent only to the client whose request failed. Nothing was changed.
+
+```json
+{ "type": "error", "id": 7, "message": "pin must be between 2 and 9, got 12" }
+```
+
+## Example session
+
+```
+-> {"action":"show"}
+<- {"type":"state","port":{"version":3,"pins":[{"pin":2,"enabled":true,"state":false,"label":"Pin 2","timings":[]}, ...]}}
+-> {"action":"set","pin":2,"state":true}
+<- {"type":"state","port":{"version":3,"pins":[{"pin":2,"enabled":true,"state":true,"label":"Pin 2","timings":[]}, ...]}}
+-> {"action":"toggle","pin":12,"id":"a"}
+<- {"type":"error","id":"a","message":"pin must be between 2 and 9, got 12"}
+```
+
+From a shell, with [websocat](https://github.com/vi/websocat):
+
+    echo '{"action":"toggle","pin":2}' | websocat ws://server:5663/
+
+## Config file
+
+The config file uses the same format as the port above, pretty-printed. It
+is rewritten after every change (written to a temp file, then renamed over
+the old one).
+
+pportd also reads the binary config files of the old C version (formats
+1 and 2). If `--config` doesn't exist, the file at `--legacy-config` is
+imported, and it is never modified. If `--config` itself is a legacy file,
+it is converted to JSON and a copy of the original is kept as
+`<name>.legacy.bak`. A config that can't be read is renamed
+`<name>.broken` and pportd starts with the defaults, so a bad file is never
+silently overwritten.

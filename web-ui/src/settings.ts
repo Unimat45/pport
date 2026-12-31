@@ -1,4 +1,5 @@
 import { ws } from "./global";
+import type { Timing } from "./Socket";
 
 import "./settings.css";
 
@@ -13,7 +14,8 @@ const save_btn = document.querySelector(".save-timing") as HTMLButtonElement;
 const timing_template = document.getElementById("tm-temp") as HTMLTemplateElement;
 
 /* Helpers */
-const pin = parseInt(new URLSearchParams(location.search).get("pin") || "2") - 2;
+// Physical pin number, 2 to 9
+const pin = parseInt(new URLSearchParams(location.search).get("pin") || "2");
 const pad = (n: number) => new String(n).padStart(2, "0");
 
 ws.addEventListener("parallelError", ({ detail }) => {
@@ -22,7 +24,8 @@ ws.addEventListener("parallelError", ({ detail }) => {
 
 ws.addEventListener("parallel", ({ detail: { parallel } }) => {
     if (state == null) return;
-    const p = parallel.pins[pin];
+    const p = parallel.pins.find((p) => p.pin === pin);
+    if (p == null) return;
 
     title.querySelector("span")!.textContent = p.label;
     state.classList.toggle("click", p.state);
@@ -49,13 +52,16 @@ ws.addEventListener("parallel", ({ detail: { parallel } }) => {
         loadDaysInMonth(1, day1);
         loadDaysInMonth(1, day2);
 
-        day1.value = ((t.range >> 24) & 0xff) + "";
-        month1.value = ((t.range >> 16) & 0xff) + "";
-        day2.value = ((t.range >> 8) & 0xff) + "";
-        month2.value = (t.range & 0xff) + "";
+        loadDaysInMonth(t.from.month, day1);
+        loadDaysInMonth(t.to.month, day2);
+
+        day1.value = t.from.day + "";
+        month1.value = t.from.month + "";
+        day2.value = t.to.day + "";
+        month2.value = t.to.month + "";
 
         (temp_clone.querySelector(".state") as HTMLInputElement).value = t.state ? "1" : "0";
-        (temp_clone.querySelector(".time") as HTMLInputElement).value = `${pad(t.hour)}:${pad(t.min)}`;
+        (temp_clone.querySelector(".time") as HTMLInputElement).value = `${pad(t.hour)}:${pad(t.minute)}`;
         temp_clone.querySelector(".delete")?.addEventListener("click", (e) => {
             const target = e.target as HTMLElement;
             target.parentElement?.remove();
@@ -83,26 +89,33 @@ title.querySelector("input")?.addEventListener("blur", () => {
 });
 
 save_btn.addEventListener("click", () => {
-    const timings = document.querySelectorAll(".timing");
-    ws.removeTimings(pin);
+    const timings: Timing[] = [];
 
-    for (const t of timings) {
+    for (const t of document.querySelectorAll(".timing")) {
         const day1 = t.querySelector(".day1") as HTMLSelectElement;
         const month1 = t.querySelector(".month1") as HTMLSelectElement;
         const day2 = t.querySelector(".day2") as HTMLSelectElement;
         const month2 = t.querySelector(".month2") as HTMLSelectElement;
+        const time = (t.querySelector(".time") as HTMLInputElement).value;
 
-        const range = ((parseInt(day1.value) & 0xff) << 24) | ((parseInt(month1.value) & 0xff) << 16) | ((parseInt(day2.value) & 0xff) << 8) | (parseInt(month2.value) & 0xff);
+        if (time === "") {
+            alert("Chaque minuterie doit avoir une heure.");
+            return;
+        }
 
-        const [hh, mm] = (t.querySelector(".time") as HTMLInputElement).value.split(":").map((n) => parseInt(n));
+        const [hh, mm] = time.split(":").map((n) => parseInt(n));
 
-        ws.addTiming(pin, {
-            range,
+        timings.push({
+            from: { day: parseInt(day1.value), month: parseInt(month1.value) },
+            to: { day: parseInt(day2.value), month: parseInt(month2.value) },
             hour: hh,
-            min: mm,
+            minute: mm,
             state: (t.querySelector(".state") as HTMLSelectElement).value === "1",
         });
     }
+
+    // One message: either everything is saved or nothing is.
+    ws.setTimings(pin, timings);
 });
 
 state?.addEventListener("click", () => {
